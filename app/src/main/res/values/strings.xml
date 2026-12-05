@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="app_name">Scanner IP</string>
+
+    <!-- Réseau du téléphone -->
+    <string name="network_none">Aucun réseau local : connectez le téléphone au Wi-Fi.</string>
+    <string name="network_address">Ce téléphone : %1$s</string>
+    <string name="network_gateway">Passerelle : %1$s</string>
+    <string name="network_dns">DNS : %1$s</string>
+    <string name="network_not_lan">Pas de Wi-Fi actif (VPN ou réseau mobile) : le scan risque de ne rien trouver.</string>
+
+    <!-- Cible et lancement -->
+    <string name="target_label">Adresses à scanner</string>
+    <!-- Le trait d’union est la syntaxe à saisir. -->
+    <string name="target_help" tools:ignore="TypographyDashes">Adresse, réseau (192.168.1.0/24) ou plage (192.168.1.10-50)</string>
+    <string name="suggestion">Réseau du téléphone : %1$s</string>
+    <string name="scan_start">Scanner</string>
+    <string name="scan_stop">Arrêter</string>
+    <string name="idle_help">Le scan cherche les appareils actifs (ping et ports TCP courants), puis leur nom fourni par la box, le titre de leur page web et l’identité des modules Shelly.</string>
+    <string name="permission_denied">Sans l’autorisation « Appareils du réseau local », Android bloque le scan. Autorisez-la dans les paramètres de l’application.</string>
+    <string name="scan_failed">Échec du scan : %1$s</string>
+
+    <!-- Avancement -->
+    <string name="phase_ping">Ping des adresses…</string>
+    <string name="phase_ports">Ports TCP : %1$d / %2$s</string>
+    <string name="phase_details">Identification des appareils (nom, page web)…</string>
+    <string name="scan_done">Scan terminé en %1$d s : %2$s sur %3$s.</string>
+    <string name="scan_cancelled">Scan arrêté : %1$s.</string>
+    <string name="no_hosts">Aucun appareil n’a répondu. Le téléphone est-il connecté au même Wi-Fi que les appareils ?</string>
+    <plurals name="hosts_found">
+        <item quantity="one">%1$d appareil trouvé</item>
+        <item quantity="other">%1$d appareils trouvés</item>
+    </plurals>
+    <plurals name="addresses">
+        <item quantity="one">%1$d adresse</item>
+        <item quantity="other">%1$d adresses</item>
+    </plurals>
+
+    <!-- Résultats -->
+    <string name="filter_label">Filtrer : nom, adresse, modèle, port…</string>
+    <string name="filter_clear">Effacer le filtre</string>
+    <string name="filter_empty">Aucun appareil ne correspond au filtre.</string>
+    <string name="badge_self">Ce téléphone</string>
+    <string name="badge_gateway">Passerelle</string>
+    <string name="latency_ms">%1$d ms</string>
+    <string name="latency_sub_ms">&lt; 1 ms</string>
+    <string name="action_open">Ouvrir</string>
+    <string name="action_copy">Copier l’adresse</string>
+    <string name="clip_label">Adresse IP</string>
+    <string name="copied">Adresse %1$s copiée</string>
+    <string name="open_failed">Aucun navigateur pour ouvrir %1$s</string>
+</resources>

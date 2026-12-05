@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Écran de radar : deux cercles, le balayage et un appareil détecté, dans la zone sûre de 66 dp. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Cercle extérieur -->
+    <path
+        android:pathData="M54,31A23,23 0,1 1,54 77A23,23 0,1 1,54 31Z"
+        android:strokeWidth="3.5"
+        android:strokeColor="#FFFFFFFF" />
+    <!-- Cercle intérieur -->
+    <path
+        android:pathData="M54,42A12,12 0,1 1,54 66A12,12 0,1 1,54 42Z"
+        android:strokeAlpha="0.7"
+        android:strokeWidth="3"
+        android:strokeColor="#FFFFFFFF" />
+    <!-- Balayage -->
+    <path
+        android:pathData="M54,54L70.3,37.7"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.5"
+        android:strokeColor="#FFFFFFFF" />
+    <!-- Centre -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,50.5A3.5,3.5 0,1 1,54 57.5A3.5,3.5 0,1 1,54 50.5Z" />
+    <!-- Appareil détecté -->
+    <path
+        android:fillColor="#FF9CF2DA"
+        android:pathData="M64,59A4,4 0,1 1,64 67A4,4 0,1 1,64 59Z" />
+</vector>

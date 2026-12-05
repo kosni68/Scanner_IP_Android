@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Tests du moteur de scan
+        run: ./gradlew :core:test
+
+      - name: Lint et APK de débogage
+        run: ./gradlew :app:lintDebug :app:assembleDebug
+
+      - name: Rapports en cas d'échec
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: rapports
+          path: |
+            core/build/reports/
+            app/build/reports/
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: scanner-ip-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14

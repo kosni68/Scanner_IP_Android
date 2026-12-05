@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!--
+        Voulu : les pages HTTPS des appareils locaux (box, modules, caméras) ont des
+        certificats auto-signés. Le moteur n'accepte n'importe quel certificat que pour
+        lire le titre de pages publiques d'adresses privées, sans envoyer d'identifiant
+        (core/src/main/kotlin/.../Web.kt).
+    -->
+    <issue id="TrustAllX509TrustManager" severity="ignore" />
+</lint>
