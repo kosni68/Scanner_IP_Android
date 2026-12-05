@@ -3,6 +3,9 @@ package io.github.kosni68.scannerip
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.kosni68.scannerip.core.DeviceKind
+import io.github.kosni68.scannerip.core.Host
+import io.github.kosni68.scannerip.core.Ipv4
 import io.github.kosni68.scannerip.core.NetworkScanner
 import io.github.kosni68.scannerip.core.ScanOptions
 import io.github.kosni68.scannerip.core.ScanSnapshot
@@ -19,6 +22,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+/** Ordre d'affichage des appareils. */
+enum class SortOrder { ADDRESS, NAME, LATENCY, PORTS }
+
 data class ScannerUiState(
     /** Adresses à analyser, telles que saisies. */
     val target: String = "",
@@ -27,12 +33,41 @@ data class ScannerUiState(
     /** Cible refusée. */
     val error: String? = null,
     val filter: String = "",
+    /** Famille d'appareils affichée ; `null` : toutes. */
+    val kind: DeviceKind? = null,
+    val sort: SortOrder = SortOrder.ADDRESS,
+    /** Appareil dont la fiche est ouverte. */
+    val selected: Ipv4? = null,
 ) {
     val running: Boolean get() = scan?.state == ScanState.RUNNING
 
     /** Réseau du téléphone proposé, s'il diffère de la cible saisie. */
     val suggestion: String?
         get() = network?.let { suggestedTarget(it.address, it.prefix) }?.takeIf { it != target.trim() }
+
+    /** Famille d'un appareil ; la passerelle et le téléphone sont reconnus d'office. */
+    fun kindOf(host: Host): DeviceKind = when (host.ip) {
+        network?.gateway -> DeviceKind.ROUTER
+        network?.address -> DeviceKind.PHONE
+        else -> host.hint?.kind ?: DeviceKind.OTHER
+    }
+
+    /** Appareils affichés : filtrés puis triés. */
+    fun shownHosts(): List<Host> {
+        val hosts = scan?.hosts.orEmpty().filter { it.matches(filter) && (kind == null || kindOf(it) == kind) }
+        return when (sort) {
+            SortOrder.ADDRESS -> hosts
+            SortOrder.NAME -> hosts.sortedWith(compareBy(nullsLast<String>()) { it.displayName?.lowercase() })
+            SortOrder.LATENCY -> hosts.sortedWith(compareBy(nullsLast<Double>()) { it.latencyMs })
+            SortOrder.PORTS -> hosts.sortedByDescending { it.openPorts.size }
+        }
+    }
+
+    /** Nombre d'appareils par famille, dans l'ordre des familles. */
+    fun kindCounts(): List<Pair<DeviceKind, Int>> =
+        scan?.hosts.orEmpty().groupingBy { kindOf(it) }.eachCount().toList().sortedBy { it.first.ordinal }
+
+    val selectedHost: Host? get() = selected?.let { ip -> scan?.hosts?.firstOrNull { it.ip == ip } }
 }
 
 class ScannerViewModel(application: Application) : AndroidViewModel(application) {
@@ -58,6 +93,14 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
 
     fun setFilter(value: String) = _state.update { it.copy(filter = value) }
 
+    fun setKind(value: DeviceKind?) = _state.update { it.copy(kind = value) }
+
+    fun setSort(value: SortOrder) = _state.update { it.copy(sort = value) }
+
+    fun select(host: Host) = _state.update { it.copy(selected = host.ip) }
+
+    fun dismissDetails() = _state.update { it.copy(selected = null) }
+
     fun start() {
         if (job?.isActive == true) return
         refreshNetwork()
@@ -71,10 +114,12 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         val network = state.value.network
         // Serveurs DNS annoncés par le Wi-Fi, puis la passerelle (la box).
         val dnsServers = (network?.dnsServers.orEmpty() + listOfNotNull(network?.gateway)).distinct()
-        _state.update { it.copy(error = null, filter = "", scan = ScanSnapshot.starting(target, addresses.size)) }
+        _state.update {
+            it.copy(error = null, filter = "", kind = null, selected = null, scan = ScanSnapshot.starting(target, addresses.size))
+        }
         job = viewModelScope.launch {
             try {
-                scanner.scan(target, addresses, dnsServers) { snapshot ->
+                scanner.scan(target, addresses, dnsServers, localAddress = network?.address) { snapshot ->
                     // Après l'arrêt, les dernières sondes en cours ne publient plus rien.
                     if (isActive) _state.update { it.copy(scan = snapshot) }
                 }

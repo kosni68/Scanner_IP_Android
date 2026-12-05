@@ -34,4 +34,6 @@ tasks.register<JavaExec>("scan") {
     description = "Scanne un réseau local depuis ce PC (ex. --args=\"192.168.1.0/24 --dns 192.168.1.254\")."
     classpath = sourceSets["main"].runtimeClasspath
     mainClass.set("io.github.kosni68.scannerip.core.CliKt")
+    // Accents lisibles dans la console, quel que soit le système.
+    jvmArgs("-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8")
 }

@@ -1,6 +1,7 @@
 package io.github.kosni68.scannerip.core
 
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -8,62 +9,9 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-
-/** Appareil actif trouvé par un scan. */
-data class Host(
-    val ip: Ipv4,
-    /** Temps de réponse au ping, à défaut de la réponse TCP la plus rapide (ms). */
-    val latencyMs: Double,
-    val openPorts: List<OpenPort> = emptyList(),
-    /** Nom DNS, souvent fourni par la box. */
-    val hostname: String? = null,
-    /** Titre de la page web de l'appareil. */
-    val httpTitle: String? = null,
-    /** Logiciel du serveur web (en-tête `Server`). */
-    val httpServer: String? = null,
-    /** Type d'appareil probable d'après les ports ouverts et la page web. */
-    val hint: String? = null,
-    /** Identité annoncée par l'appareil lui-même (modules Shelly). */
-    val identity: Identity = Identity(),
-) {
-    val ports: List<Int> get() = openPorts.map { it.port }
-
-    /** Nom affiché : celui donné à l'appareil, à défaut son nom DNS ou le titre de sa page web. */
-    val displayName: String? get() = identity.deviceName ?: hostname ?: httpTitle
-
-    /** Interface web à ouvrir dans le navigateur. */
-    val webUrl: String? get() = webUrl(ip, ports)
-
-    /**
-     * Détails sous le nom : modèle, nom DNS, adresse MAC, préfixe MQTT ; la page web
-     * n'est citée que si l'appareil n'a pas annoncé son modèle.
-     */
-    fun details(): String {
-        val name = displayName
-        val model = identity.model
-        return listOfNotNull(
-            model,
-            hostname?.takeIf { it != name },
-            identity.mac?.let { "MAC $it" },
-            identity.mqttPrefix?.let { "MQTT : $it" },
-            httpTitle?.takeIf { model == null && it != name },
-            httpServer?.takeIf { model == null }?.let { "Serveur web : $it" },
-        ).joinToString(" · ")
-    }
-
-    /** L'appareil correspond-il au filtre (adresse, nom, modèle, MAC, service…) ? */
-    fun matches(filter: String): Boolean {
-        val needle = filter.trim().lowercase()
-        if (needle.isEmpty()) return true
-        val fields = listOf(
-            ip.toString(), hostname, httpTitle, httpServer, hint,
-            identity.deviceName, identity.model, identity.mac, identity.deviceId, identity.mqttPrefix,
-        ) + openPorts.map { "${it.service} ${it.port}" }
-        return fields.any { it?.lowercase()?.contains(needle) == true }
-    }
-}
 
 enum class ScanState { RUNNING, DONE, CANCELLED }
 
@@ -74,7 +22,7 @@ enum class ScanPhase {
     /** Ports TCP des appareils qui ont répondu, puis des autres adresses. */
     PORTS,
 
-    /** Nom DNS, page web et identité des appareils trouvés. */
+    /** Nom, pages web, services annoncés (mDNS, UPnP, NetBIOS), bannières et système des appareils trouvés. */
     DETAILS,
 }
 
@@ -111,48 +59,95 @@ data class ScanOptions(
     /** Connexions TCP simultanées, tous appareils confondus. */
     val maxConnections: Int = 256,
     val hostConcurrency: Int = 64,
-    /** Appareils identifiés simultanément (nom, page web). */
+    /** Appareils identifiés simultanément (nom, pages web, services annoncés). */
     val detailConcurrency: Int = 16,
     val dnsTimeoutMs: Int = 1500,
     /** Serveurs DNS du réseau local interrogés, au plus. */
     val maxResolvers: Int = 2,
     val httpTimeoutMs: Int = 3000,
+    /** Pages web lues par appareil, au plus. */
+    val maxWebPages: Int = 3,
+    /** Délai des questions mDNS, NetBIOS et SSDP posées à un appareil. */
+    val udpTimeoutMs: Int = 900,
+    /** Délai de lecture des bannières (SSH, FTP, RTSP…). */
+    val bannerTimeoutMs: Int = 1500,
+    /** Recherche mDNS et SSDP en multidiffusion : trouve les appareils qui ignorent ping et ports. */
+    val multicastDiscovery: Boolean = true,
+    val multicastTimeoutMs: Int = 3000,
+    /** TTL des réponses au ping (commande `ping` du système), pour deviner le système d'exploitation. */
+    val systemPing: Boolean = true,
     val userAgent: String = "ScannerIP",
 )
 
+/** Appareils qui ont répondu aux recherches en multidiffusion. */
+internal data class MulticastResult(
+    val mdns: Set<Ipv4> = emptySet(),
+    val ssdp: Map<Ipv4, SsdpResponse> = emptyMap(),
+)
+
 /**
- * Scanner d'adresses IP. Déroulement : ping de toutes les adresses, ports TCP des
- * appareils qui ont répondu, puis des autres adresses (appareils qui ignorent le
- * ping), enfin nom DNS, page web et identité. Un appareil qui ignore le ping et tous
- * les ports sondés (téléphone en veille, pare-feu) reste invisible.
+ * Scanner d'adresses IP. Déroulement : recherche mDNS et SSDP en multidiffusion (en
+ * parallèle), ping de toutes les adresses, ports TCP des appareils qui ont répondu,
+ * puis des autres adresses (appareils qui ignorent le ping), enfin, pour chaque
+ * appareil : nom DNS, pages web et certificat, services mDNS, fiche UPnP, NetBIOS,
+ * bannières et TTL. Un appareil qui ignore tout cela (pare-feu strict) reste invisible.
  */
 class NetworkScanner(private val options: ScanOptions = ScanOptions()) {
+    /** Fils d'exécution des opérations bloquantes (ping, UDP, bannières). */
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val pingDispatcher = Dispatchers.IO.limitedParallelism(options.pingParallelism)
+    private val blocking: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(options.pingParallelism)
 
     /**
      * Scanne [addresses] ; [dnsServers] : serveurs DNS du réseau (la box), complétés
-     * par les appareils trouvés dont le port 53 est ouvert. [onUpdate] reçoit l'état
-     * après chaque changement (depuis plusieurs fils d'exécution, un appel à la fois).
-     * L'annulation du coroutine appelant interrompt le scan.
+     * par les appareils trouvés dont le port 53 est ouvert ; [localAddress] : adresse du
+     * téléphone, dont l'interface sert aux recherches en multidiffusion. [onUpdate]
+     * reçoit l'état après chaque changement (depuis plusieurs fils d'exécution, un appel
+     * à la fois). L'annulation du coroutine appelant interrompt le scan.
      */
     suspend fun scan(
         target: String,
         addresses: List<Ipv4>,
         dnsServers: List<Ipv4> = emptyList(),
+        localAddress: Ipv4? = null,
         onUpdate: (ScanSnapshot) -> Unit = {},
-    ): ScanSnapshot {
+    ): ScanSnapshot = coroutineScope {
         val progress = Progress(target, addresses.size, onUpdate)
         progress.edit { }
+        val multicast = if (options.multicastDiscovery) {
+            async { multicastDiscovery(localAddress) }
+        } else {
+            null
+        }
         val pinged = pingSweep(addresses, progress)
         val (alive, silent) = addresses.partition { it in pinged }
         val connections = Semaphore(options.maxConnections)
         progress.edit { phase = ScanPhase.PORTS }
-        probePhase(alive, options.aliveConnectTimeoutMs, connections, progress)
-        probePhase(silent, options.silentConnectTimeoutMs, connections, progress)
+        probePhase(alive, pinged = true, connections, progress)
+        probePhase(silent, pinged = false, connections, progress)
         progress.edit { phase = ScanPhase.DETAILS }
-        describePhase(dnsServers, progress)
-        return progress.finish()
+        val announced = multicast?.await() ?: MulticastResult()
+        addAnnouncedHosts(announced, addresses, progress)
+        describePhase(dnsServers, announced.ssdp, progress)
+        progress.finish()
+    }
+
+    private suspend fun multicastDiscovery(local: Ipv4?): MulticastResult = coroutineScope {
+        val mdns = async { runInterruptible(blocking) { mdnsSweep(local, options.multicastTimeoutMs) } }
+        val ssdp = async { runInterruptible(blocking) { ssdpSweep(local, options.multicastTimeoutMs, options.userAgent) } }
+        MulticastResult(mdns.await(), ssdp.await())
+    }
+
+    /** Appareils du scan qui n'ont répondu qu'en multidiffusion. */
+    private fun addAnnouncedHosts(announced: MulticastResult, addresses: List<Ipv4>, progress: Progress) {
+        val wanted = addresses.toHashSet()
+        val sources = announced.mdns.map { it to Discovery.MDNS } + announced.ssdp.keys.map { it to Discovery.SSDP }
+        progress.edit {
+            for ((ip, source) in sources) {
+                if (ip !in wanted) continue
+                val existing = hosts[ip]
+                hosts[ip] = existing?.copy(foundBy = existing.foundBy + source) ?: Host(ip, foundBy = setOf(source))
+            }
+        }
     }
 
     private suspend fun pingSweep(addresses: List<Ipv4>, progress: Progress): Set<Ipv4> = coroutineScope {
@@ -161,34 +156,43 @@ class NetworkScanner(private val options: ScanOptions = ScanOptions()) {
             val pending = addresses.filter { it !in alive }
             pending.map { ip ->
                 launch {
-                    val rtt = ping(ip, options.pingTimeoutMs, pingDispatcher) ?: return@launch
-                    if (alive.add(ip)) progress.edit { hosts[ip] = Host(ip, rtt.toMillis()) }
+                    val rtt = ping(ip, options.pingTimeoutMs, blocking) ?: return@launch
+                    if (alive.add(ip)) progress.edit { hosts[ip] = Host(ip, rtt.toMillis(), foundBy = setOf(Discovery.PING)) }
                 }
             }.joinAll()
         }
         alive
     }
 
-    /** Ports TCP de chaque adresse : une adresse qui accepte ou refuse une connexion est active. */
-    private suspend fun probePhase(ips: List<Ipv4>, timeoutMs: Long, connections: Semaphore, progress: Progress) =
+    /**
+     * Ports TCP de chaque adresse : une adresse qui accepte ou refuse une connexion est
+     * active. Une adresse restée muette au ping n'est sondée sur tous les ports que si
+     * elle répond sur l'un des ports de découverte.
+     */
+    private suspend fun probePhase(ips: List<Ipv4>, pinged: Boolean, connections: Semaphore, progress: Progress) =
         coroutineScope {
             val slots = Semaphore(options.hostConcurrency)
+            val timeout = if (pinged) options.aliveConnectTimeoutMs else options.silentConnectTimeoutMs
             ips.map { ip ->
                 launch {
                     slots.withPermit {
-                        val probes = PORTS.map { service ->
-                            async { connections.withPermit { probePort(ip, service.port, timeoutMs) } }
-                        }.awaitAll()
-                        val latency = probes.filter { it.state != PortState.SILENT }.minOfOrNull { it.elapsedNanos }
-                        val open = PORTS.zip(probes).filter { it.second.state == PortState.OPEN }.map { it.first }
-                        val hint = deviceHint(open.map { it.port }, "")
+                        val first = if (pinged) PORTS else DISCOVERY_PORTS
+                        var probes = probeAll(ip, first, timeout, connections)
+                        if (!pinged && probes.any { it.second.state != PortState.SILENT }) {
+                            probes = probes + probeAll(ip, PORTS - first.toSet(), options.aliveConnectTimeoutMs, connections)
+                        }
+                        val latency = probes.filter { it.second.state != PortState.SILENT }.minOfOrNull { it.second.elapsedNanos }
+                        val open = probes.filter { it.second.state == PortState.OPEN }.map { it.first }.sortedBy { it.port }
                         progress.edit {
                             scanned++
                             val existing = hosts[ip]
                             if (existing != null) {
-                                hosts[ip] = existing.copy(openPorts = open, hint = hint)
+                                hosts[ip] = existing.copy(
+                                    openPorts = open,
+                                    foundBy = if (open.isEmpty()) existing.foundBy else existing.foundBy + Discovery.TCP,
+                                )
                             } else if (latency != null) {
-                                hosts[ip] = Host(ip, latency.toMillis(), open, hint = hint)
+                                hosts[ip] = Host(ip, latency.toMillis(), open, foundBy = setOf(Discovery.TCP))
                             }
                         }
                     }
@@ -196,40 +200,73 @@ class NetworkScanner(private val options: ScanOptions = ScanOptions()) {
             }.joinAll()
         }
 
-    /** Nom DNS, page web et identité des appareils trouvés. */
-    private suspend fun describePhase(dnsServers: List<Ipv4>, progress: Progress) = coroutineScope {
-        val found = progress.read { hosts.values.map { it.ip to it.ports } }
-        val resolvers = (dnsServers + found.filter { 53 in it.second }.map { it.first }.sorted())
-            .distinct()
-            .take(options.maxResolvers)
-        val web = WebClient(options.httpTimeoutMs, options.userAgent)
-        val slots = Semaphore(options.detailConcurrency)
-        found.map { (ip, ports) ->
-            launch {
-                slots.withPermit {
-                    val hostname = async { reverseDns(ip, resolvers, options.dnsTimeoutMs) }
-                    val page = WEB_PORTS.firstOrNull { it.first in ports }?.let { (port, scheme) ->
-                        val base = "$scheme://$ip:$port"
-                        web.webInfo(base)?.let { info ->
-                            info to if (isShelly(info.text)) shellyIdentity(web, base) else null
-                        }
-                    }
-                    val name = hostname.await()
-                    val info = page?.first ?: WebInfo()
-                    progress.edit {
-                        hosts[ip]?.let { host ->
-                            hosts[ip] = host.copy(
-                                hostname = name,
-                                httpTitle = info.title,
-                                httpServer = info.server,
-                                hint = deviceHint(ports, info.text),
-                                identity = page?.second ?: Identity(),
-                            )
-                        }
-                    }
-                }
+    private suspend fun probeAll(ip: Ipv4, ports: List<OpenPort>, timeoutMs: Long, connections: Semaphore) =
+        coroutineScope {
+            ports.map { service ->
+                async { service to connections.withPermit { probePort(ip, service.port, timeoutMs) } }
+            }.awaitAll()
+        }
+
+    /** Nom, pages web, services annoncés, bannières et système des appareils trouvés. */
+    private suspend fun describePhase(dnsServers: List<Ipv4>, ssdp: Map<Ipv4, SsdpResponse>, progress: Progress) =
+        coroutineScope {
+            val found = progress.read { hosts.values.map { it.ip to it.ports } }
+            val resolvers = (dnsServers + found.filter { 53 in it.second }.map { it.first }.sorted())
+                .distinct()
+                .take(options.maxResolvers)
+            val web = WebClient(options.httpTimeoutMs, options.userAgent)
+            val slots = Semaphore(options.detailConcurrency)
+            found.map { (ip, ports) ->
+                launch { slots.withPermit { describe(ip, ports, resolvers, web, ssdp[ip], progress) } }
+            }.joinAll()
+        }
+
+    /** Chaque renseignement est publié dès qu'il arrive. */
+    private suspend fun describe(
+        ip: Ipv4,
+        ports: List<Int>,
+        resolvers: List<Ipv4>,
+        web: WebClient,
+        ssdp: SsdpResponse?,
+        progress: Progress,
+    ) = coroutineScope {
+        fun update(change: Host.() -> Host) = progress.edit { hosts[ip]?.let { hosts[ip] = it.change() } }
+        launch {
+            reverseDns(ip, resolvers, options.dnsTimeoutMs)?.let { name -> update { copy(hostname = name) } }
+        }
+        launch {
+            val pages = WEB_PORTS.filter { it.first in ports }.take(options.maxWebPages).map { (port, scheme) ->
+                async { web.webInfo("$scheme://$ip:$port") }
+            }.awaitAll().filterNotNull()
+            if (pages.isEmpty()) return@launch
+            update { copy(web = pages) }
+            val shelly = pages.firstOrNull { isShelly(it.text) }?.base?.let { shellyIdentity(web, it) }
+            if (shelly != null) update { copy(identity = shelly) }
+        }
+        launch {
+            mdnsQuery(ip, options.udpTimeoutMs, blocking)?.let { info -> update { copy(mdns = info) } }
+        }
+        launch {
+            netbiosQuery(ip, options.udpTimeoutMs, blocking)?.let { info -> update { copy(netbios = info) } }
+        }
+        launch {
+            val banners = ports.filter { it in BANNER_PORTS }.map { port ->
+                async { port to grabBanner(ip, port, options.bannerTimeoutMs, blocking) }
+            }.awaitAll().mapNotNull { (port, banner) -> banner?.let { port to it } }.toMap()
+            if (banners.isNotEmpty()) {
+                update { copy(openPorts = openPorts.map { p -> banners[p.port]?.let { p.copy(banner = it) } ?: p }) }
             }
-        }.joinAll()
+        }
+        if (options.systemPing) {
+            launch {
+                pingTtl(ip, options.pingTimeoutMs, blocking)?.let { ttl -> update { copy(ttl = ttl) } }
+            }
+        }
+        launch {
+            val response = ssdp ?: ssdpQuery(ip, options.udpTimeoutMs, options.userAgent, blocking) ?: return@launch
+            val info = upnpInfo(web, ip, response)
+            update { copy(upnp = info, foundBy = if (ssdp != null) foundBy + Discovery.SSDP else foundBy) }
+        }
     }
 }
 

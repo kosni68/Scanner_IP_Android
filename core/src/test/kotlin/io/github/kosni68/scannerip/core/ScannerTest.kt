@@ -25,7 +25,10 @@ class ScannerTest {
             gzip = true,
         ).use { server ->
             val info = WebClient(3000, "test").webInfo(server.baseUrl)
-            assertEquals(WebInfo(title = "Shelly Switch", server = "Mongoose/6.18"), info)
+            assertEquals(
+                WebInfo(url = "${server.baseUrl}/", status = 200, title = "Shelly Switch", server = "Mongoose/6.18"),
+                info,
+            )
         }
     }
 
@@ -67,8 +70,9 @@ class ScannerTest {
             // Port 8080 de la boucle locale s'il est libre, sinon le scan trouve tout de même l'adresse.
             runCatching { listener.bind(InetSocketAddress(InetAddress.getLoopbackAddress(), 8080)) }
             val snapshots = mutableListOf<ScanSnapshot>()
-            val result = NetworkScanner(ScanOptions(aliveConnectTimeoutMs = 5000, silentConnectTimeoutMs = 5000))
-                .scan("127.0.0.1", listOf(loopback)) { snapshots += it }
+            // Sans recherche en multidiffusion : le test n'envoie rien sur le réseau local.
+            val options = ScanOptions(aliveConnectTimeoutMs = 5000, silentConnectTimeoutMs = 5000, multicastDiscovery = false)
+            val result = NetworkScanner(options).scan("127.0.0.1", listOf(loopback)) { snapshots += it }
             assertEquals(ScanState.DONE, result.state)
             assertEquals(1, result.scanned)
             val host = assertNotNull(result.hosts.singleOrNull())

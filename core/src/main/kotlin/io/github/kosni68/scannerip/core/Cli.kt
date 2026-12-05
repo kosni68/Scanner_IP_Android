@@ -10,7 +10,7 @@ import kotlinx.coroutines.runBlocking
 fun main(args: Array<String>) {
     val target = args.firstOrNull { !it.startsWith("--") && args.getOrNull(args.indexOf(it) - 1) != "--dns" }
     if (target == null) {
-        System.err.println("Usage : scan <adresse | réseau CIDR | intervalle> [--dns <serveur>[,<serveur>…]]")
+        System.err.println("Usage : scan <adresse | réseau CIDR | intervalle> [--dns <serveur>[,<serveur>…]] [--details]")
         exitProcess(2)
     }
     val addresses = try {
@@ -45,13 +45,20 @@ fun main(args: Array<String>) {
     System.err.println()
     val seconds = (System.nanoTime() - started) / 1e9
     println("${result.hosts.size} appareil(s) actif(s) sur $target en ${"%.1f".format(seconds)} s")
+    val verbose = "--details" in args
     for (host in result.hosts) {
+        if (verbose) {
+            println()
+            print(host.report())
+            continue
+        }
         val columns = listOfNotNull(
-            host.hint?.let { "[$it]" },
+            host.hint?.let { "[${it.label}]" },
             host.displayName,
             host.details().ifEmpty { null },
+            host.os?.let { "${it.name} (${it.evidence})" },
             host.openPorts.joinToString(" ") { "${it.service} ${it.port}" }.ifEmpty { null },
-            "${host.latencyMs} ms",
+            host.latencyMs?.let(::formatLatency),
         )
         println(host.ip.toString().padEnd(16) + columns.joinToString(" · "))
     }

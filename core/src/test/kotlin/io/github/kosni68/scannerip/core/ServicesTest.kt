@@ -18,16 +18,16 @@ class ServicesTest {
 
     @Test
     fun guessesDeviceTypeFromPortsAndWebPage() {
-        assertEquals("Caméra ou enregistreur", deviceHint(listOf(80, 554), ""))
-        assertEquals("Home Assistant", deviceHint(listOf(1883, 8123), ""))
-        assertEquals("NAS", deviceHint(listOf(80, 445, 5000), ""))
-        assertEquals("Box ou routeur", deviceHint(listOf(53, 80, 443, 445, 554), "Freebox OS"))
-        assertEquals("Module Shelly", deviceHint(listOf(80), "Shelly Switch Mongoose/6.18"))
-        assertEquals("Module Shelly", deviceHint(listOf(80), "ShellyHTTP/1.0.0"))
-        assertNull(deviceHint(listOf(80), "GoAhead-http"))
-        assertEquals("Module ESPHome", deviceHint(listOf(80, 6053), ""))
-        assertEquals("Module Tuya", deviceHint(listOf(6668), ""))
-        assertEquals("PC Windows", deviceHint(listOf(139, 443, 445, 554, 3389), ""))
+        assertEquals("Caméra ou enregistreur", deviceHint(listOf(80, 554), "")?.label)
+        assertEquals("Home Assistant", deviceHint(listOf(1883, 8123), "")?.label)
+        assertEquals("NAS", deviceHint(listOf(80, 445, 5000), "")?.label)
+        assertEquals("Box ou routeur", deviceHint(listOf(53, 80, 443, 445, 554), "Freebox OS")?.label)
+        assertEquals("Module Shelly", deviceHint(listOf(80), "Shelly Switch Mongoose/6.18")?.label)
+        assertEquals("Module Shelly", deviceHint(listOf(80), "ShellyHTTP/1.0.0")?.label)
+        assertNull(deviceHint(listOf(80), "GoAhead-http")?.label)
+        assertEquals("Module ESPHome", deviceHint(listOf(80, 6053), "")?.label)
+        assertEquals("Module Tuya", deviceHint(listOf(6668), "")?.label)
+        assertEquals("PC Windows", deviceHint(listOf(139, 443, 445, 554, 3389), "")?.label)
     }
 
     @Test
@@ -46,9 +46,7 @@ class ServicesTest {
             latencyMs = 3.2,
             openPorts = listOf(OpenPort(80, "HTTP")),
             hostname = "shellyswitch25-8caab5000001.home",
-            httpTitle = "Shelly Switch",
-            httpServer = "Mongoose/6.18",
-            hint = "Module Shelly",
+            web = listOf(WebInfo(title = "Shelly Switch", server = "Mongoose/6.18")),
             identity = Identity(
                 deviceName = "Volet du salon",
                 model = "Shelly 2.5 (SHSW-25)",
@@ -61,6 +59,7 @@ class ServicesTest {
             "Shelly 2.5 (SHSW-25) · shellyswitch25-8caab5000001.home · MAC 8C:AA:B5:00:00:01",
             shelly.details(),
         )
+        assertEquals("Module Shelly", shelly.hint?.label)
         assertEquals(true, shelly.matches("8c:aa:b5"))
         assertEquals(true, shelly.matches(" volet "))
         assertEquals(true, shelly.matches("http 80"))
@@ -69,12 +68,11 @@ class ServicesTest {
         val box = Host(
             ip = Ipv4.parse("192.168.1.254")!!,
             latencyMs = 1.0,
-            httpTitle = "Freebox OS",
-            httpServer = "nginx",
+            web = listOf(WebInfo(title = "Freebox OS", server = "nginx")),
         )
         assertEquals("Freebox OS", box.displayName)
         assertEquals("Serveur web : nginx", box.details())
-        val camera = box.copy(hostname = "camera-entree.home", httpTitle = "IPC Web", httpServer = null)
+        val camera = box.copy(hostname = "camera-entree.home", web = listOf(WebInfo(title = "IPC Web")))
         assertEquals("camera-entree.home", camera.displayName)
         assertEquals("IPC Web", camera.details())
     }
